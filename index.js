@@ -31,27 +31,54 @@ function checkOne(proxy, target, timeoutMs) {
       }
     }
     const started = Date.now();
-    const req = https.get(
+    let settled = false;
+    let req;
+    // Hard deadline: the socket timeout below only fires on inactivity,
+    // so a target that trickles (or streams a huge body) through a proxy
+    // could otherwise hold a worker far past the user's timeout.
+    const deadline = setTimeout(
+      () => req?.destroy(new Error('timeout')),
+      timeoutMs,
+    );
+    const done = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      resolve(result);
+    };
+    req = https.get(
       target,
       { agent, timeout: timeoutMs, headers: { 'User-Agent': USER_AGENT, Accept: '*/*' } },
       (res) => {
         let body = '';
-        res.on('data', (chunk) => { if (body.length < 4096) body += chunk; });
-        res.on('end', () => {
+        const finish = () => {
           const ip = body.match(/^ip=(.+)$/m);
-          resolve({
+          done({
             proxy: proxy || '(local connection)',
             ok: res.statusCode >= 200 && res.statusCode < 400,
             status: res.statusCode,
             ms: Date.now() - started,
             exitIp: ip ? ip[1].trim() : undefined,
           });
+        };
+        res.on('data', (chunk) => {
+          // Status + trace exit IP live in the first bytes; never pull a
+          // whole page/file through the proxy just to check reachability.
+          if (body.length < 16384) body += chunk;
+          if (body.length >= 16384) {
+            finish();
+            req.destroy();
+          }
         });
+        res.on('end', finish);
+        res.on('error', (err) =>
+          done({ proxy: proxy || '(local connection)', ok: false, error: err.message }),
+        );
       },
     );
     req.on('timeout', () => req.destroy(new Error('timeout')));
     req.on('error', (err) =>
-      resolve({ proxy: proxy || '(local connection)', ok: false, error: err.message }),
+      done({ proxy: proxy || '(local connection)', ok: false, error: err.message }),
     );
   });
 }
@@ -129,6 +156,8 @@ const server = http.createServer(async (req, res) => {
   res.writeHead(404).end('not found');
 });
 
-server.listen(PORT, () => {
+// Local tool: bind loopback only, so other devices on the LAN cannot
+// use this machine as an open proxy checker.
+server.listen(PORT, '127.0.0.1', () => {
   console.log(`Proxy Cloudflare Checker: http://localhost:${PORT}/`);
 });

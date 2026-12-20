@@ -68,6 +68,12 @@
           timeout: $("timeout").value,
         }),
       });
+      if (!res.ok) {
+        // e.g. target is not https — show it instead of silently doing nothing
+        $("failed").value = (await res.text()) + "\n";
+        $("failed-count").textContent = "(1)";
+        return;
+      }
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
@@ -92,6 +98,9 @@
           }
         }
       }
+    } catch (err) {
+      $("failed").value = `Could not reach the local server: ${err.message}\n`;
+      $("failed-count").textContent = "(1)";
     } finally {
       $("start-button").disabled = false;
       $("start-button").textContent = "Start checking";
